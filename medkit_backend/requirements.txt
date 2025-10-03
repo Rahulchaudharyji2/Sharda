@@ -1,0 +1,14 @@
+# existing dependencies (आपके Hugging Face मॉडलों के लिए)
+torch
+transformers
+xgboost
+scikit-learn
+einops
+reportlab
+numpy
+
+# new dependencies (सर्वर और AI के लिए)
+Flask
+flask-cors
+python-dotenv
+google-genai
