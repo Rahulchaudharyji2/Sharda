@@ -1,159 +1,141 @@
-import os
 import json
+import os
 import numpy as np
-from google import genai
-from google.genai import types
+from flask import Flask, request, jsonify
+from flask_cors import CORS
+from dotenv import load_dotenv
 
-# Gemini Client
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-if not GEMINI_API_KEY:
-    # We remove this to avoid stopping the script here,
-    # as server.py loads the env first.
-    pass 
+# CRITICAL FIX: Load environment variables FIRST before importing any modules 
+# that rely on them (like ai_service).
+load_dotenv()
+import os
+print("GEMINI_API_KEY loaded:", os.getenv("GEMINI_API_KEY"))
 
-ai = genai.Client(api_key=GEMINI_API_KEY)
-model_name = "gemini-2.5-flash" # तेज प्रतिक्रिया के लिए
+# Load your existing models
+from models.risk_model import predict_risk
+from models.genomics_model import get_dna_embedding
+from models.nlp_model import analyze_notes
+# Import the AI service functions
+from services.ai_service import generate_ai_insights, get_chatbot_response 
 
-# --- (get_profile_summary_and_scores function remains the same) ---
-def get_profile_summary_and_scores(profile, model_outputs):
-    """Generates the context for the Gemini model."""
+# --- Flask setup ---
+app = Flask(__name__)
+CORS(app) # Frontend से कम्युनिकेशन के लिए
+# --- End Flask setup ---
+
+def preprocess_tabular_data(profile):
+    """Converts a detailed profile to the input format for risk_model.predict_risk."""
+    age = int(profile.get('age', 35))
+    bmi = float(profile.get('bmi', 0))
+    # 'current' -> 1, others -> 0 (based on your risk_model.py data)
+    smoking = 1 if profile['lifestyle']['smoker'] == 'current' else 0 
+    # Family history: 1 if any major risk is true, 0 otherwise
+    family_history = 1 if any(profile['familyHistory'][key] for key in ['diabetes', 'breastCancer', 'heartDisease', 'colonCancer']) else 0
+
+    return [age, bmi, smoking, family_history]
+
+
+def calculate_ml_scores(profile, dna_data):
+    """Central function to calculate all ML scores."""
     
-    # Simple summary of family history
-    family_summary = [
-        key for key, value in profile.get('familyHistory', {}).items()
-        if value is True and key not in ['other', 'otherText']
-    ]
-    other_history = profile['familyHistory']['otherText'] if profile['familyHistory']['other'] else 'None'
-    
-    # Simplified lab values
-    lab_values = [
-        f"Blood Sugar: {profile['clinical']['bloodSugar']} mg/dL" if profile['clinical'].get('bloodSugar') else '',
-        f"Cholesterol: {profile['clinical']['cholesterol']} mg/dL" if profile['clinical'].get('cholesterol') else '',
-    ]
-    lab_values_summary = '\n- '.join(filter(None, lab_values))
+    # --- 1. Tabular Risk Model (Lifestyle/Family) ---
+    tabular_input = preprocess_tabular_data(profile)
+    tabular_score = predict_risk(tabular_input)
 
-    # Construct the full context
-    context = f"""
-    --- PATIENT PROFILE ---
-    - Age: {profile['age']} | Sex: {profile['sex']} | BMI: {profile['bmi'] if profile['bmi'] > 0 else 'N/A'}
-    - Lifestyle: Smoker: {profile['lifestyle']['smoker']}, Alcohol: {profile['lifestyle']['alcohol']}, Exercise: {profile['lifestyle']['exerciseFrequency']}x/week
-    - Family History (Reported): {', '.join(family_summary) or 'None reported'}
-    - Clinical Notes: '{profile['clinical']['notes'] or 'None provided.'}'
-    {f'- Lab Values:\n- {lab_values_summary}' if lab_values_summary else ''}
+    # --- 2. Genomic Risk Model (DNA) ---
+    dna_score = 0.0 # Default to 0 if no DNA sequence is provided
+    dna_sequence = dna_data.get('text', '')
+    if dna_sequence:
+        # Hugging Face model and score logic
+        # NOTE: This uses the code you provided for model calculation
+        try:
+            emb = get_dna_embedding(dna_sequence)
+            norm = np.linalg.norm(emb)
+            # The sigmoid function to map the embedding norm to a risk score (0-1)
+            dna_score = float(1/(1+np.exp(-(norm - 25)/10)))
+        except Exception as e:
+            print(f"Warning: Genomics model failed: {e}")
 
-    --- MACHINE LEARNING MODEL SCORES (0.0 to 1.0) ---
-    - Tabular (Lifestyle/Family) Risk Score: {model_outputs['tabular_score']:.4f}
-    - DNA (Genomic) Risk Score: {model_outputs['dna_score']:.4f} (Used if not None)
-    - Clinical Notes (NLP) Risk Score: {model_outputs['notes_score']:.4f} (Used if not None)
-    """
-    return context
+    # --- 3. Clinical Notes Model (NLP) ---
+    notes_score = 0.0 # Default to 0 if no notes are provided
+    notes_text = profile['clinical']['notes']
+    if notes_text:
+        # Hugging Face NLP model (BioBERT) and probability of class 1
+        try:
+            out = analyze_notes(notes_text)
+            logits = np.array(out["logits"])[0]
+            probs = np.exp(logits)/np.sum(np.exp(logits))
+            notes_score = float(probs[1])
+        except Exception as e:
+            print(f"Warning: NLP model failed: {e}")
 
-# --- (generate_ai_insights function remains the same) ---
-def generate_ai_insights(profile, model_outputs):
-    """Generates the final structured report JSON using the Gemini API."""
-    context = get_profile_summary_and_scores(profile, model_outputs)
+    return {
+        "tabular_score": tabular_score,
+        "dna_score": dna_score,
+        "notes_score": notes_score,
+    }
 
-    # Output Schema based on your original 'types.ts' for structured JSON
-    analysis_result_schema = types.Schema(
-        type=types.Type.OBJECT,
-        properties={
-            "patientOverview": types.Schema(type=types.Type.STRING),
-            "detectedConditions": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(
-                    type=types.Type.OBJECT,
-                    properties={
-                        "diseaseName": types.Schema(type=types.Type.STRING),
-                        "patientRisk": types.Schema(type=types.Type.NUMBER, description="0-100%"),
-                        "averageRisk": types.Schema(type=types.Type.NUMBER, description="0-100%"),
-                        "riskLevel": types.Schema(type=types.Type.STRING, enum=['High', 'Moderate', 'Low']),
-                        "contributingFactors": types.Schema(type=types.Type.ARRAY, items=types.Type.STRING),
-                        "recommendations": types.Schema(type=types.Type.ARRAY, items=types.Type.STRING),
-                    },
-                    required=['diseaseName', 'patientRisk', 'averageRisk', 'riskLevel', 'contributingFactors', 'recommendations']
-                )
-            ),
-            "lifestyleSummary": types.Schema(
-                type=types.Type.OBJECT,
-                properties={
-                    "habitsToImprove": types.Schema(type=types.Type.ARRAY, items=types.Type.STRING),
-                    "habitsToMaintain": types.Schema(type=types.Type.ARRAY, items=types.Type.STRING),
-                },
-                required=['habitsToImprove', 'habitsToMaintain']
-            )
-        },
-        required=['patientOverview', 'detectedConditions', 'lifestyleSummary'],
-    )
 
-    prompt = f"""
-        आप एक AI जेनेटिक काउंसलर हैं। रोगी के प्रोफ़ाइल और दिए गए मॉडल स्कोर के आधार पर, आपको एक सरल, हिंदी (या हिंग्लिश) JSON रिपोर्ट बनानी होगी।
-
-        **CONTEXT:**
-        {context}
-
-        **कार्य:**
-        केवल उन रोगों को शामिल करें जिनके लिए स्पष्ट जोखिम कारक (परिवार का इतिहास, ख़राब जीवनशैली, या उच्च ML स्कोर) मौजूद हैं। JSON को कड़ाई से स्कीमा के अनुसार तैयार करें।
-    """
-    
+@app.route('/analyze', methods=['POST'])
+def analyze_patient():
     try:
-        response = ai.models.generate_content(
-            model=model_name,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=analysis_result_schema,
-            ),
-        )
-        return json.loads(response.text.strip())
+        data = request.json
+        profile = data.get('profile')
+        dna_data = data.get('dnaData', {})
+
+        # Calculate all ML scores
+        model_outputs = calculate_ml_scores(profile, dna_data)
+
+        # Generate AI Insights (Gemini)
+        insights = generate_ai_insights(profile, model_outputs) 
+
+        return jsonify(insights)
 
     except Exception as e:
-        print(f"Gemini API Error: {e}")
-        # Return a structured error response for the frontend
-        return {
-            "patientOverview": f"विश्लेषण में त्रुटि: {str(e)}",
-            "detectedConditions": [],
-            "lifestyleSummary": {"habitsToImprove": ["API त्रुटि"], "habitsToMaintain": ["API त्रुटि"]}
+        print(f"An error occurred during analysis: {e}")
+        return jsonify({"error": f"Internal server error: {str(e)}"}), 500
+
+@app.route('/chat', methods=['POST'])
+def chat_patient():
+    try:
+        data = request.json
+        profile = data.get('profile')
+        analysis = data.get('analysis') # The structured JSON report
+        history = data.get('history')   # Previous chat messages
+        new_message = data.get('newMessage') # Current user message
+        
+        # We need a mock DNA data structure to ensure score calculation works consistently
+        mock_dna_data = {"text": "ATCGTACGATCGTACGATCG"} 
+        model_outputs = calculate_ml_scores(profile, mock_dna_data)
+        
+        # Get response from Gemini
+        response_text = get_chatbot_response(profile, analysis, history, new_message, model_outputs)
+
+        return jsonify({"response": response_text})
+
+    except Exception as e:
+        print(f"An error occurred during chat: {e}")
+        return jsonify({"error": f"Internal server error: {str(e)}"}), 500
+
+
+if __name__ == '__main__':
+    print("Pre-loading models for faster first request...")
+    
+    try:
+        # Try to calculate scores once to force model loading
+        # We need a dummy profile structure for initialization
+        dummy_profile = {
+            'age': 30, 'sex': 'female', 'height': 160, 'weight': 60, 'bmi': 23.4,
+            'lifestyle': {'smoker': 'never', 'alcohol': 'rarely', 'exerciseFrequency': '3-4', 'diet': 'mixed', 'sleep': '6-8'},
+            'familyHistory': {'diabetes': False, 'breastCancer': False, 'heartDisease': False, 'colonCancer': False, 'hypertension': False, 'alzheimers': False, 'celiac': False, 'prostateCancer': False, 'other': False, 'otherText': ''},
+            'clinical': {'notes': 'No significant findings.', 'bloodSugar': 90, 'cholesterol': 180, 'bpSystolic': 120, 'bpDiastolic': 80}
         }
-
-# --- NEW CHATBOT FUNCTION ---
-def get_chatbot_response(profile, analysis, history, new_message, model_outputs):
-    """Generates the chatbot response using Gemini chat API."""
-    
-    # Generate context from the analysis and profile
-    detectedConditionsSummary = analysis['detectedConditions']
-    
-    context = f"""
-        आप एक दोस्ताना और मददगार AI हेल्थ असिस्टेंट हैं। आपका उद्देश्य उपयोगकर्ता की जेनेटिक और लाइफस्टाइल स्वास्थ्य रिपोर्ट के बारे में सवालों का जवाब देना है।
-        आपको अपने उत्तर पूरी तरह से निम्नलिखित रोगी डेटा और विश्लेषण परिणामों पर आधारित करने होंगे। सामान्य सलाह न दें।
-        अपने उत्तरों को संक्षिप्त, सहानुभूतिपूर्ण (empathetic), और समझने में आसान रखें।
-
-        --- रोगी संदर्भ (PATIENT CONTEXT) ---
-        - रोगी का अवलोकन: {analysis['patientOverview']}
-        - जोखिम स्कोर (ML Scores): Tabular: {model_outputs['tabular_score']:.4f}, DNA: {model_outputs['dna_score']:.4f}, Notes: {model_outputs['notes_score']:.4f}
-        
-        विश्लेषण किए गए जोखिम और सिफारिशें:
-        {json.dumps(detectedConditionsSummary, indent=2, ensure_ascii=False)}
-
-        जीवनशैली सारांश (LIFESTYLE SUMMARY):
-        - सुधारने की आदतें: {analysis['lifestyleSummary']['habitsToImprove']}
-        - बनाए रखने की आदतें: {analysis['lifestyleSummary']['habitsToMaintain']}
-        
-        --- संदर्भ समाप्त (END CONTEXT) ---
-    """
-
-    # Convert frontend history format to Gemini API format
-    chat_history = [{'role': msg['role'], 'parts': [{'text': msg['text']}]} for msg in history]
-
-    try:
-        chat = ai.chats.create(
-            model=model_name,
-            config=types.GenerateContentConfig(system_instruction=context),
-            history=chat_history,
-        )
-
-        response = chat.send_message(new_message)
-        return response.text
-
+        calculate_ml_scores(dummy_profile, {"text": "ATCGTACGATCGTACGATCG"})
+        print("Model pre-loading successful.")
     except Exception as e:
-        print(f"Error calling Gemini API for chatbot: {e}")
-        return "क्षमा करें, मैं इस समय उत्तर नहीं दे सकता। कृपया बाद में प्रयास करें।"
+         print(f"Warning: Model pre-loading failed. This is expected on the first run if models are downloading or dependencies are missing: {e}")
+
+
+    print("Initialization complete. Running server on http://localhost:5000")
+    # use_reloader=False is important when loading heavy ML models
+    app.run(port=5000, debug=True, use_reloader=False)

@@ -1,11 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import type { PatientProfile } from '../types';
 
-interface InputFormProps {
-  onSubmit: (data: PatientProfile) => void;
-}
-
-const initialFormData: PatientProfile = {
+const initialFormData = {
   age: 35,
   sex: 'female',
   height: 165,
@@ -40,10 +35,10 @@ const initialFormData: PatientProfile = {
   },
 };
 
-export const InputForm: React.FC<InputFormProps> = ({ onSubmit }) => {
-  const [formData, setFormData] = useState<PatientProfile>(initialFormData);
+export const InputForm = ({ onSubmit }) => {
+  const [formData, setFormData] = useState(initialFormData);
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+  const handleChange = (e) => {
     const { name, value, type } = e.target;
     const [section, key] = name.split('.');
 
@@ -57,16 +52,16 @@ export const InputForm: React.FC<InputFormProps> = ({ onSubmit }) => {
 
       if (section === 'lifestyle' || section === 'familyHistory' || section === 'clinical') {
         if (type === 'file') {
-          const file = (e.target as HTMLInputElement).files?.[0] || null;
-          (newFormData[section] as any)[key] = file;
+          const file = e.target.files?.[0] || null;
+          newFormData[section][key] = file;
         } else {
           const isCheckbox = type === 'checkbox';
-          const checkedValue = (e.target as HTMLInputElement).checked;
-          (newFormData[section] as any)[key] = isCheckbox ? checkedValue : value;
+          newFormData[section][key] = isCheckbox ? e.target.checked : value;
         }
       } else {
-        (newFormData as any)[name] = type === 'number' && value !== '' ? parseFloat(value) : value;
+        newFormData[name] = type === 'number' && value !== '' ? parseFloat(value) : value;
       }
+
       return newFormData;
     });
   };
@@ -79,9 +74,8 @@ export const InputForm: React.FC<InputFormProps> = ({ onSubmit }) => {
   }, [formData.height, formData.weight]);
 
   useEffect(() => {
-    onSubmit(formData);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formData]);
+    if (onSubmit) onSubmit(formData);
+  }, [formData, onSubmit]);
 
   const familyHistoryOptions = [
     { id: 'diabetes', label: 'Type 2 Diabetes' },
@@ -118,7 +112,7 @@ export const InputForm: React.FC<InputFormProps> = ({ onSubmit }) => {
         <p className="text-sm text-gray-500 mb-4">Select conditions affecting immediate family members.</p>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
           {familyHistoryOptions.map(opt => (
-            <CheckboxItem key={opt.id} id={`familyHistory.${opt.id}`} label={opt.label} checked={formData.familyHistory[opt.id as keyof typeof formData.familyHistory] as boolean} onChange={handleChange} />
+            <CheckboxItem key={opt.id} id={`familyHistory.${opt.id}`} label={opt.label} checked={formData.familyHistory[opt.id]} onChange={handleChange} />
           ))}
           <CheckboxItem id="familyHistory.other" label="Other" checked={formData.familyHistory.other} onChange={handleChange} />
         </div>
@@ -174,31 +168,31 @@ export const InputForm: React.FC<InputFormProps> = ({ onSubmit }) => {
   );
 };
 
-// --- Helper sub-components for form elements ---
-const InputItem = ({ label, name, type, value, onChange, optional = false }: any) => (
+// --- Sub-components ---
+const InputItem = ({ label, name, type, value, onChange, optional = false }) => (
   <div>
     <label htmlFor={name} className="block text-sm font-medium text-gray-600">{label} {optional && <span className="text-gray-400">(Optional)</span>}</label>
     <input type={type} name={name} id={name} value={value} onChange={onChange} className="mt-1 block w-full px-3 py-2 bg-white border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm" />
   </div>
 );
 
-const SelectItem = ({ label, name, value, onChange, options }: any) => (
+const SelectItem = ({ label, name, value, onChange, options }) => (
   <div>
     <label htmlFor={name} className="block text-sm font-medium text-gray-600">{label}</label>
     <select name={name} id={name} value={value} onChange={onChange} className="mt-1 block w-full px-3 py-2 bg-white border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm capitalize">
-      {options.map((opt: string) => <option key={opt} value={opt}>{opt.replace('-', ' ')}</option>)}
+      {options.map(opt => <option key={opt} value={opt}>{opt.replace('-', ' ')}</option>)}
     </select>
   </div>
 );
 
-const CheckboxItem = ({ id, label, checked, onChange }: any) => (
+const CheckboxItem = ({ id, label, checked, onChange }) => (
   <div className="flex items-center">
     <input id={id} name={id} type="checkbox" checked={checked} onChange={onChange} className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded" />
     <label htmlFor={id} className="ml-3 block text-sm font-medium text-gray-700">{label}</label>
   </div>
 );
 
-const FileInputItem = ({ label, name, onChange, fileName, optional = false }: any) => (
+const FileInputItem = ({ label, name, onChange, fileName, optional = false }) => (
   <div>
     <label className="block text-sm font-medium text-gray-600">{label} {optional && <span className="text-gray-400">(Optional PDF, JPG, etc.)</span>}</label>
     <div className="mt-1 flex items-center">

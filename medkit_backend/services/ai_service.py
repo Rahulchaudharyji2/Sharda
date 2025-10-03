@@ -12,42 +12,46 @@ if not GEMINI_API_KEY:
 ai = genai.Client(api_key=GEMINI_API_KEY)
 model_name = "gemini-2.5-flash" # तेज प्रतिक्रिया के लिए
 
-def get_profile_summary_and_scores(profile, model_outputs):
-    """Generates the context for the Gemini model."""
-    
-    # Simple summary of family history
-    family_summary = [
-        key for key, value in profile.get('familyHistory', {}).items()
-        if value is True and key not in ['other', 'otherText']
-    ]
-    other_history = profile['familyHistory']['otherText'] if profile['familyHistory']['other'] else 'None'
-    
-    # Simplified lab values
-    lab_values = [
-        f"Blood Sugar: {profile['clinical']['bloodSugar']} mg/dL" if profile['clinical'].get('bloodSugar') else '',
-        f"Cholesterol: {profile['clinical']['cholesterol']} mg/dL" if profile['clinical'].get('cholesterol') else '',
-    ]
-    lab_values_summary = '\n- '.join(filter(None, lab_values))
-
-    # Construct the full context
-    context = f"""
-    --- PATIENT PROFILE ---
-    - Age: {profile['age']} | Sex: {profile['sex']} | BMI: {profile['bmi'] if profile['bmi'] > 0 else 'N/A'}
-    - Lifestyle: Smoker: {profile['lifestyle']['smoker']}, Alcohol: {profile['lifestyle']['alcohol']}, Exercise: {profile['lifestyle']['exerciseFrequency']}x/week
-    - Family History (Reported): {', '.join(family_summary) or 'None reported'}
-    - Clinical Notes: '{profile['clinical']['notes'] or 'None provided.'}'
-    {f'- Lab Values:\n- {lab_values_summary}' if lab_values_summary else ''}
-
-    --- MACHINE LEARNING MODEL SCORES (0.0 to 1.0) ---
-    - Tabular (Lifestyle/Family) Risk Score: {model_outputs['tabular_score']:.4f}
-    - DNA (Genomic) Risk Score: {model_outputs['dna_score']:.4f} (Used if not None)
-    - Clinical Notes (NLP) Risk Score: {model_outputs['notes_score']:.4f} (Used if not None)
-
-    **INSTRUCTIONS FOR RISK ASSESSMENT:**
-    1. Determine risk for conditions like Type 2 Diabetes, Cancer, or Heart Disease based on all factors (Family History, Lifestyle, AND the ML Scores).
-    2. A risk score > 0.6 from *any* model points to a strong risk factor.
+def get_chatbot_response(profile, analysis, history, new_message, model_outputs):
     """
-    return context
+    Generate a chatbot response using Gemini based on profile, analysis, chat history, and new user message.
+    Returns a string response.
+    """
+    # Build conversation context
+    context = get_profile_summary_and_scores(profile, model_outputs)
+    history_text = "\n".join([f"User: {msg['user']}\nBot: {msg['bot']}" for msg in history]) if history else ""
+    analysis_json = json.dumps(analysis, ensure_ascii=False, indent=2)
+
+    prompt = f"""
+    आप एक AI हेल्थ असिस्टेंट हैं। रोगी के प्रोफ़ाइल, पिछले चैट इतिहास, और विश्लेषण रिपोर्ट के आधार पर, उपयोगकर्ता के नए सवाल का जवाब दें।
+    
+    --- PROFILE CONTEXT ---
+    {context}
+    
+    --- ANALYSIS REPORT (JSON) ---
+    {analysis_json}
+
+    --- CHAT HISTORY ---
+    {history_text}
+
+    --- USER'S NEW QUESTION ---
+    {new_message}
+
+    कृपया जवाब को सरल, सहायक, और हिंदी/हिंग्लिश में दें। 
+    """
+
+    try:
+        response = ai.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="text/plain",
+            ),
+        )
+        return response.text.strip()
+    except Exception as e:
+        print(f"Gemini Chat API Error: {e}")
+        return "माफ़ कीजिए, उत्तर देने में समस्या आई। कृपया फिर प्रयास करें।"
 
 def generate_ai_insights(profile, model_outputs):
     """Generates the final structured report JSON using the Gemini API."""
